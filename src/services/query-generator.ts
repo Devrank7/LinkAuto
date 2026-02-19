@@ -4,7 +4,7 @@ import { log } from "../utils/logger.js";
 
 const QUERY_GENERATION_PROMPT = `You are an expert at finding TRADITIONAL BUSINESS OWNERS who need AI but don't know it yet.
 
-Generate THREE categories of Google search queries:
+Generate FIVE categories of Google search queries:
 
 CATEGORY 1 — "owner_queries" (5-7 queries)
 Find PROFILES of business owners in the specified industry and location.
@@ -38,6 +38,24 @@ Patterns:
 - [profession] [location] how to automate booking forum
 - site:x.com [profession] [location] AI for my business
 
+CATEGORY 4 — "enhanced_pain_queries" (3-5 queries)
+WinBix AI-specific pain signals. Find people who have EXACT problems our AI widget solves:
+- answering WhatsApp messages at night
+- patients or clients cant book online
+- missing calls losing customers
+- spending time answering repetitive questions
+- need someone to respond after hours
+Patterns:
+- site:linkedin.com/posts [profession] [location] WhatsApp messages night
+- site:linkedin.com/posts [business type] [location] missed calls patients
+- site:linkedin.com/posts [profession] [location] respond after hours
+
+CATEGORY 5 — "job_posting_queries" (2-3 queries)
+Find job postings from this type of business — if they are hiring receptionists or admins, AI can help.
+Patterns:
+- site:linkedin.com/jobs [business type] [location] receptionist
+- [business type] [location] hiring front desk administrator
+
 CRITICAL SYNTAX RULES:
 - NEVER use trailing slash (site:linkedin.com/in NOT site:linkedin.com/in/)
 - NEVER use parentheses ()
@@ -46,7 +64,7 @@ CRITICAL SYNTAX RULES:
 - Each query = ONE specific angle
 
 OUTPUT: Return ONLY valid JSON, no markdown fences:
-{"owner_queries":["site:linkedin.com/in dentist owner Dubai","site:linkedin.com/in dental clinic founder Dubai"],"pain_queries":["site:linkedin.com/posts dentist Dubai automate booking","site:linkedin.com/posts dental clinic Dubai need chatbot"],"multiplatform_queries":["site:twitter.com dentist Dubai need chatbot","site:reddit.com dental clinic automate booking"],"region":"Dubai","targetCount":20,"reasoning":"brief explanation"}
+{"owner_queries":["..."],"pain_queries":["..."],"multiplatform_queries":["..."],"enhanced_pain_queries":["..."],"job_posting_queries":["..."],"region":"Dubai","targetCount":20,"reasoning":"brief explanation"}
 
 USER REQUEST: {USER_PROMPT}`;
 
@@ -54,7 +72,7 @@ export async function generateSearchQueries(
   gemini: GeminiClient,
   userPrompt: string
 ): Promise<GeneratedQueries> {
-  log.info("Generating search queries (3 streams)...");
+  log.info("Generating search queries (5 streams)...");
 
   const prompt = QUERY_GENERATION_PROMPT.replace("{USER_PROMPT}", userPrompt);
   const responseText = await gemini.generate(prompt);
@@ -125,16 +143,22 @@ export async function generateSearchQueries(
   parsed.owner_queries = sanitize(parsed.owner_queries);
   parsed.pain_queries = sanitize(parsed.pain_queries);
   parsed.multiplatform_queries = sanitize(parsed.multiplatform_queries);
+  parsed.enhanced_pain_queries = sanitize(parsed.enhanced_pain_queries || []);
+  parsed.job_posting_queries = sanitize(parsed.job_posting_queries || []);
 
   const total =
     parsed.owner_queries.length +
     parsed.pain_queries.length +
-    parsed.multiplatform_queries.length;
+    parsed.multiplatform_queries.length +
+    (parsed.enhanced_pain_queries?.length || 0) +
+    (parsed.job_posting_queries?.length || 0);
 
   log.info(`Generated ${total} queries for region "${parsed.region}":`);
   log.info(`  Stream 1 (owners):         ${parsed.owner_queries.length} queries`);
   log.info(`  Stream 2 (pain points):    ${parsed.pain_queries.length} queries`);
   log.info(`  Stream 3 (multi-platform): ${parsed.multiplatform_queries.length} queries`);
+  log.info(`  Stream 4 (WinBix pain):    ${parsed.enhanced_pain_queries?.length || 0} queries`);
+  log.info(`  Stream 5 (job postings):   ${parsed.job_posting_queries?.length || 0} queries`);
 
   return parsed;
 }

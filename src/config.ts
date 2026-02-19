@@ -1,6 +1,15 @@
-import { AppConfig } from "./types/index.js";
+import { AppConfig, EnrichmentConfig } from "./types/index.js";
 
-export function loadConfig(): AppConfig {
+export interface FullConfig extends AppConfig {
+  enrichment: EnrichmentConfig;
+}
+
+function parseBool(val: string | undefined, defaultVal: boolean): boolean {
+  if (!val) return defaultVal;
+  return val.toLowerCase() !== "false" && val !== "0";
+}
+
+export function loadConfig(): FullConfig {
   const serperKeys = [
     process.env.SERPER_API_KEY_1,
     process.env.SERPER_API_KEY_2,
@@ -20,6 +29,20 @@ export function loadConfig(): AppConfig {
     throw new Error("TELEGRAM_BOT_TOKEN not set in .env");
   }
 
+  const enrichment: EnrichmentConfig = {
+    enabled: parseBool(process.env.ENRICHMENT_ENABLED, true),
+    maxLeadsToEnrich: parseInt(process.env.ENRICHMENT_MAX_LEADS || "30", 10),
+    maxSerperQueries: parseInt(process.env.ENRICHMENT_MAX_SERPER_QUERIES || "100", 10),
+    concurrency: parseInt(process.env.ENRICHMENT_CONCURRENCY || "3", 10),
+    websiteFetchTimeoutMs: parseInt(process.env.ENRICHMENT_WEBSITE_TIMEOUT || "10000", 10),
+    features: {
+      websiteAudit: parseBool(process.env.ENRICHMENT_WEBSITE_AUDIT, true),
+      reviewAnalysis: parseBool(process.env.ENRICHMENT_REVIEW_ANALYSIS, true),
+      jobSearch: parseBool(process.env.ENRICHMENT_JOB_SEARCH, true),
+      painSearch: parseBool(process.env.ENRICHMENT_PAIN_SEARCH, true),
+    },
+  };
+
   return {
     serperApiKeys: serperKeys,
     geminiApiKey: process.env.GEMINI_API_KEY,
@@ -33,5 +56,6 @@ export function loadConfig(): AppConfig {
     pagesPerQuery: 3,
     maxRetries: 3,
     retryDelayMs: 1000,
+    enrichment,
   };
 }

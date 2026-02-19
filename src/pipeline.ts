@@ -1,16 +1,19 @@
 import {
-  AppConfig,
   RawSearchResult,
   OutputReport,
   SearchStream,
   Platform,
+  EnrichedLead,
+  EnrichedOutputReport,
 } from "./types/index.js";
+import { FullConfig } from "./config.js";
 import { GeminiClient } from "./services/gemini.js";
 import { SerperClient } from "./services/serper.js";
 import { TelegramSender } from "./services/telegram.js";
 import { generateSearchQueries } from "./services/query-generator.js";
 import { deduplicateResults } from "./processors/deduplicator.js";
 import { analyzeLeads } from "./processors/lead-analyzer.js";
+import { enrichLeads } from "./enrichment/enrichment-orchestrator.js";
 import { writeOutputReport } from "./utils/file.js";
 import { log } from "./utils/logger.js";
 import * as path from "node:path";
@@ -80,6 +83,7 @@ async function runStream(
   streamLabel: string,
   glCode?: string
 ): Promise<RawSearchResult[]> {
+  if (!queries || queries.length === 0) return [];
   log.info(`--- Stream: ${streamLabel} (${queries.length} queries) ---`);
 
   const searchResults = await serper.searchAll(queries, glCode);
@@ -103,17 +107,18 @@ async function runStream(
 
 export async function runPipeline(
   userPrompt: string,
-  config: AppConfig
+  config: FullConfig
 ): Promise<string> {
   const startTime = Date.now();
+  const totalSteps = config.enrichment.enabled ? 8 : 6;
   const gemini = new GeminiClient(config);
   const serper = new SerperClient(config);
   const telegram = new TelegramSender(config);
 
   // ═══════════════════════════════════════════
-  // Step 1: Generate 3 streams of queries
+  // Step 1: Generate 5 streams of queries
   // ═══════════════════════════════════════════
-  log.info("═══ Step 1/6: Generating search queries (3 streams) ═══");
+  log.info(`═══ Step 1/${totalSteps}: Generating search queries (5 streams) ═══`);
   const gq = await generateSearchQueries(gemini, userPrompt);
   log.info(`Region: ${gq.region} | Target: ${gq.targetCount} leads`);
   log.info(`Strategy: ${gq.reasoning}`);
@@ -121,9 +126,9 @@ export async function runPipeline(
   const glCode = regionToGlCode(gq.region);
 
   // ═══════════════════════════════════════════
-  // Step 2: Execute all 3 search streams
+  // Step 2: Execute all search streams
   // ═══════════════════════════════════════════
-  log.info("═══ Step 2/6: Multi-stream search ═══");
+  log.info(`═══ Step 2/${totalSteps}: Multi-stream search ═══`);
 
   const ownerResults = await runStream(
     serper,
@@ -146,10 +151,31 @@ export async function runPipeline(
     gq.multiplatform_queries,
     "multiplatform",
     "Multi-platform"
-    // No glCode — global search for multi-platform
   );
 
-  const allRawResults = [...ownerResults, ...painResults, ...multiResults];
+  const enhancedPainResults = await runStream(
+    serper,
+    gq.enhanced_pain_queries || [],
+    "pain_point",
+    "WinBix pain signals",
+    glCode
+  );
+
+  const jobResults = await runStream(
+    serper,
+    gq.job_posting_queries || [],
+    "pain_point",
+    "Job postings",
+    glCode
+  );
+
+  const allRawResults = [
+    ...ownerResults,
+    ...painResults,
+    ...multiResults,
+    ...enhancedPainResults,
+    ...jobResults,
+  ];
   log.info(`Total raw results: ${allRawResults.length}`);
 
   if (allRawResults.length === 0) {
@@ -170,28 +196,94 @@ export async function runPipeline(
   // ═══════════════════════════════════════════
   // Step 3: Deduplicate
   // ═══════════════════════════════════════════
-  log.info("═══ Step 3/6: Deduplicating results ═══");
+  log.info(`═══ Step 3/${totalSteps}: Deduplicating results ═══`);
   const deduped = deduplicateResults(allRawResults);
 
   // ═══════════════════════════════════════════
   // Step 4: AI-powered lead analysis
   // ═══════════════════════════════════════════
-  log.info("═══ Step 4/6: AI-powered lead analysis ═══");
+  log.info(`═══ Step 4/${totalSteps}: AI-powered lead analysis ═══`);
   const qualifiedLeads = await analyzeLeads(gemini, deduped, gq.targetCount);
   log.info(`Qualified leads: ${qualifiedLeads.length}`);
 
-  // ═══════════════════════════════════════════
-  // Step 5: Write output JSON
-  // ═══════════════════════════════════════════
-  log.info("═══ Step 5/6: Writing output report ═══");
-
+  // Build all used queries list
   const allQueries = [
     ...gq.owner_queries,
     ...gq.pain_queries,
     ...gq.multiplatform_queries,
+    ...(gq.enhanced_pain_queries || []),
+    ...(gq.job_posting_queries || []),
   ];
 
-  const report: OutputReport = {
+  let finalLeads: EnrichedLead[];
+  let enrichmentStats = {
+    leads_enriched: 0,
+    websites_audited: 0,
+    reviews_analyzed: 0,
+    job_postings_checked: 0,
+    hot_leads_found: 0,
+  };
+
+  if (config.enrichment.enabled) {
+    // ═══════════════════════════════════════════
+    // Step 5: Two-pass enrichment
+    // ═══════════════════════════════════════════
+    log.info(`═══ Step 5/${totalSteps}: Two-pass enrichment ═══`);
+    finalLeads = await enrichLeads(
+      qualifiedLeads,
+      serper,
+      gemini,
+      config.enrichment,
+      glCode
+    );
+
+    // ═══════════════════════════════════════════
+    // Step 6: Scoring summary
+    // ═══════════════════════════════════════════
+    log.info(`═══ Step 6/${totalSteps}: Scoring summary ═══`);
+
+    const hotLeads = finalLeads.filter((l) => l.hot_lead);
+    const avgScore =
+      finalLeads.length > 0
+        ? finalLeads.reduce((sum, l) => sum + l.final_score, 0) / finalLeads.length
+        : 0;
+
+    enrichmentStats = {
+      leads_enriched: finalLeads.length,
+      websites_audited: finalLeads.filter(
+        (l) => l.enrichment?.website_audit?.website_found
+      ).length,
+      reviews_analyzed: finalLeads.filter(
+        (l) => l.enrichment?.review_analysis?.reviews_found
+      ).length,
+      job_postings_checked: finalLeads.filter(
+        (l) => l.enrichment?.job_posting_signals?.job_found
+      ).length,
+      hot_leads_found: hotLeads.length,
+    };
+
+    log.info(`  Hot leads: ${hotLeads.length}`);
+    log.info(`  Average score: ${avgScore.toFixed(2)}`);
+    log.info(`  Websites audited: ${enrichmentStats.websites_audited}`);
+    log.info(`  Reviews analyzed: ${enrichmentStats.reviews_analyzed}`);
+  } else {
+    // No enrichment — wrap leads with default enrichment fields
+    finalLeads = qualifiedLeads.map((lead) => ({
+      ...lead,
+      enrichment: null,
+      scoring: null,
+      final_score: lead.relevance_score,
+      hot_lead: false,
+    }));
+  }
+
+  // ═══════════════════════════════════════════
+  // Step 7: Write output JSON
+  // ═══════════════════════════════════════════
+  const writeStep = config.enrichment.enabled ? 7 : 5;
+  log.info(`═══ Step ${writeStep}/${totalSteps}: Writing output report ═══`);
+
+  const report: EnrichedOutputReport = {
     goal: userPrompt,
     search_parameters: {
       region: gq.region,
@@ -200,33 +292,48 @@ export async function runPipeline(
         owner_queries: gq.owner_queries.length,
         pain_queries: gq.pain_queries.length,
         multiplatform_queries: gq.multiplatform_queries.length,
+        enhanced_pain_queries: gq.enhanced_pain_queries?.length || 0,
+        job_posting_queries: gq.job_posting_queries?.length || 0,
       },
       platforms_searched: Object.keys(platformCounts),
     },
     created_at: new Date().toISOString(),
-    leads: qualifiedLeads,
-    total_found: qualifiedLeads.length,
+    leads: finalLeads,
+    total_found: finalLeads.length,
     search_queries_used: allQueries,
+    enrichment_stats: enrichmentStats,
+    pipeline_version: "2.0",
   };
 
   const outputDir = path.resolve(process.cwd(), "output");
-  const filePath = writeOutputReport(report, outputDir);
+  const filePath = writeOutputReport(report as unknown as OutputReport, outputDir);
   log.info(`Report saved: ${filePath}`);
 
   // ═══════════════════════════════════════════
-  // Step 6: Send to Telegram
+  // Step 8: Send to Telegram
   // ═══════════════════════════════════════════
-  log.info("═══ Step 6/6: Sending to Telegram ═══");
-  const caption = [
-    `Lead Report`,
-    `${userPrompt.substring(0, 150)}`,
-    `Leads: ${qualifiedLeads.length} | Region: ${gq.region}`,
-    `Streams: owners(${gq.owner_queries.length}) + pain(${gq.pain_queries.length}) + multi(${gq.multiplatform_queries.length})`,
-    `Platforms: ${Object.keys(platformCounts).join(", ")}`,
-  ].join("\n");
+  const telegramStep = config.enrichment.enabled ? 8 : 6;
+  log.info(`═══ Step ${telegramStep}/${totalSteps}: Sending to Telegram ═══`);
+
+  const captionLines = [
+    `Lead Report v2.0`,
+    `${userPrompt.substring(0, 120)}`,
+    `Leads: ${finalLeads.length} | Region: ${gq.region}`,
+  ];
+
+  if (config.enrichment.enabled) {
+    const hotCount = enrichmentStats.hot_leads_found;
+    captionLines.push(
+      `Hot leads: ${hotCount} | Avg score: ${(finalLeads.reduce((s, l) => s + l.final_score, 0) / (finalLeads.length || 1)).toFixed(2)}`
+    );
+  }
+
+  captionLines.push(
+    `Streams: 5 | Platforms: ${Object.keys(platformCounts).join(", ")}`
+  );
 
   try {
-    await telegram.sendJsonFile(filePath, caption);
+    await telegram.sendJsonFile(filePath, captionLines.join("\n"));
     log.info("Telegram delivery complete");
   } catch (err) {
     log.error(`Telegram delivery failed: ${err}`);
@@ -241,6 +348,10 @@ export async function runPipeline(
   log.info(`  Raw results: ${allRawResults.length}`);
   log.info(`  After dedup: ${deduped.length}`);
   log.info(`  Qualified leads: ${qualifiedLeads.length}`);
+  if (config.enrichment.enabled) {
+    log.info(`  Enriched leads: ${finalLeads.length}`);
+    log.info(`  Hot leads: ${enrichmentStats.hot_leads_found}`);
+  }
   log.info(`  Serper usage: ${JSON.stringify(serper.getUsageStats())}`);
   log.info(`  Output: ${filePath}`);
   log.info("═══════════════════════════════════════════");

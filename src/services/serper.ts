@@ -109,6 +109,14 @@ export class SerperClient {
     return allResults;
   }
 
+  async searchSingle(
+    query: string,
+    num: number = 5,
+    gl?: string
+  ): Promise<SerperOrganicResult[]> {
+    return this.search({ q: query, num, gl });
+  }
+
   getUsageStats(): Record<string, number> {
     const stats: Record<string, number> = {};
     let i = 1;

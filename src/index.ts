@@ -9,29 +9,31 @@ async function main(): Promise<void> {
   if (!userPrompt) {
     console.log(`
 ╔═══════════════════════════════════════════════════╗
-║         LinkedIn Lead Finder v1.0                 ║
+║      LinkedIn Lead Finder v2.0 (WinBix AI)       ║
 ╚═══════════════════════════════════════════════════╝
 
 Usage:
   npx tsx src/index.ts "your search prompt here"
 
 Examples:
-  npx tsx src/index.ts "find 100 leads who need AI assistants in UAE"
+  npx tsx src/index.ts "find 20 dental clinic owners in Dubai who need AI"
   npx tsx src/index.ts "найди 50 лидов которым нужен ИИ ассистент в Дубае"
-  npx tsx src/index.ts "find 30 startup founders in Germany who need automation"
+  npx tsx src/index.ts "find 30 salon owners in Germany who need automation"
 
 The tool will:
-  1. Generate optimal LinkedIn search queries
-  2. Search via Serper.dev (Google)
+  1. Generate 5-stream search queries
+  2. Search via Serper.dev (Google) across LinkedIn, Twitter, Reddit
   3. Analyze results with Gemini AI
-  4. Save JSON report to output/
-  5. Send report to Telegram
+  4. Enrich leads (website audit, reviews, job postings)
+  5. Score leads with multi-dimensional formula
+  6. Save JSON report to output/
+  7. Send report to Telegram
 `);
     process.exit(1);
   }
 
   log.info("╔═══════════════════════════════════════════════════╗");
-  log.info("║         LinkedIn Lead Finder v1.0                 ║");
+  log.info("║      LinkedIn Lead Finder v2.0 (WinBix AI)       ║");
   log.info("╚═══════════════════════════════════════════════════╝");
   log.info(`Prompt: "${userPrompt}"`);
   log.info("");
@@ -43,6 +45,9 @@ The tool will:
     );
     log.info(
       `Telegram: ${config.telegramChatIds.length} chat(s) configured`
+    );
+    log.info(
+      `Enrichment: ${config.enrichment.enabled ? "ON" : "OFF"} (website=${config.enrichment.features.websiteAudit}, reviews=${config.enrichment.features.reviewAnalysis}, jobs=${config.enrichment.features.jobSearch}, pain=${config.enrichment.features.painSearch})`
     );
     log.info("");
 
