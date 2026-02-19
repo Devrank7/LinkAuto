@@ -9,7 +9,7 @@ async function main(): Promise<void> {
   if (!userPrompt) {
     console.log(`
 ╔═══════════════════════════════════════════════════╗
-║      LinkedIn Lead Finder v2.0 (WinBix AI)       ║
+║      LinkedIn Lead Finder v3.0 (WinBix AI)       ║
 ╚═══════════════════════════════════════════════════╝
 
 Usage:
@@ -21,19 +21,21 @@ Examples:
   npx tsx src/index.ts "find 30 salon owners in Germany who need automation"
 
 The tool will:
-  1. Generate 5-stream search queries
-  2. Search via Serper.dev (Google) across LinkedIn, Twitter, Reddit
+  1. Generate 9-stream search queries (LinkedIn, Reddit, X, Facebook, News)
+  2. Search via Serper.dev across all platforms
   3. Analyze results with Gemini AI
-  4. Enrich leads (website audit, reviews, job postings)
-  5. Score leads with multi-dimensional formula
-  6. Save JSON report to output/
-  7. Send report to Telegram
+  4. Enrich leads (website+Wappalyzer, reviews, jobs, news)
+  5. Score leads with multi-dimensional formula (8 factors)
+  6. Generate personalized outreach messages for hot leads
+  7. Cache results in SQLite for future runs
+  8. Save JSON report to output/
+  9. Send report to Telegram
 `);
     process.exit(1);
   }
 
   log.info("╔═══════════════════════════════════════════════════╗");
-  log.info("║      LinkedIn Lead Finder v2.0 (WinBix AI)       ║");
+  log.info("║      LinkedIn Lead Finder v3.0 (WinBix AI)       ║");
   log.info("╚═══════════════════════════════════════════════════╝");
   log.info(`Prompt: "${userPrompt}"`);
   log.info("");
@@ -47,7 +49,7 @@ The tool will:
       `Telegram: ${config.telegramChatIds.length} chat(s) configured`
     );
     log.info(
-      `Enrichment: ${config.enrichment.enabled ? "ON" : "OFF"} (website=${config.enrichment.features.websiteAudit}, reviews=${config.enrichment.features.reviewAnalysis}, jobs=${config.enrichment.features.jobSearch}, pain=${config.enrichment.features.painSearch})`
+      `Enrichment: ${config.enrichment.enabled ? "ON" : "OFF"} (website=${config.enrichment.features.websiteAudit}, reviews=${config.enrichment.features.reviewAnalysis}, jobs=${config.enrichment.features.jobSearch}, pain=${config.enrichment.features.painSearch}, news=${config.enrichment.features.newsSignals}, outreach=${config.enrichment.features.outreachGeneration})`
     );
     log.info("");
 

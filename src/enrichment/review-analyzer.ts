@@ -29,7 +29,8 @@ export async function analyzeReviews(
   gemini: GeminiClient,
   lead: QualifiedLead,
   budget: BudgetTracker,
-  gl?: string
+  gl?: string,
+  placeCid?: string
 ): Promise<ReviewAnalysisResult> {
   const result: ReviewAnalysisResult = {
     reviews_found: false,
@@ -46,27 +47,52 @@ export async function analyzeReviews(
   const companyName = lead.company && lead.company !== "Not found" ? lead.company : "";
   if (!companyName) return result;
 
-  // Search for reviews
-  const query = `"${companyName}" reviews`;
-  log.debug(`  [review-analyzer] Searching reviews: ${query}`);
+  let snippets: string[] = [];
 
-  try {
-    const searchResults = await serper.searchSingle(query, 5, gl);
-    budget.record();
+  // Strategy 1: If we have a Google Place CID, use Serper Reviews endpoint (full review text)
+  if (placeCid) {
+    log.debug(`  [review-analyzer] Fetching reviews via CID: ${placeCid}`);
+    try {
+      const reviews = await serper.getReviews(placeCid, 15);
+      budget.record();
 
-    const snippets = searchResults
-      .map((r) => r.snippet)
-      .filter((s) => s && s.length > 20);
-
-    if (snippets.length === 0) {
-      log.debug(`  [review-analyzer] No review snippets found for ${companyName}`);
-      return result;
+      if (reviews.length > 0) {
+        snippets = reviews
+          .map((r) => `[${r.rating}★] ${r.text || r.title}`)
+          .filter((s) => s.length > 10);
+      }
+    } catch {
+      log.debug(`  [review-analyzer] CID reviews failed, falling back to search`);
     }
+  }
 
-    result.reviews_found = true;
-    result.total_snippets_analyzed = snippets.length;
+  // Strategy 2: Fall back to web search for reviews
+  if (snippets.length === 0 && budget.canQuery()) {
+    const query = `"${companyName}" reviews`;
+    log.debug(`  [review-analyzer] Searching reviews: ${query}`);
 
-    // Analyze with Gemini
+    try {
+      const searchResults = await serper.searchSingle(query, 5, gl);
+      budget.record();
+
+      snippets = searchResults
+        .map((r) => r.snippet)
+        .filter((s) => s && s.length > 20);
+    } catch {
+      log.debug(`  [review-analyzer] Search failed for ${companyName}`);
+    }
+  }
+
+  if (snippets.length === 0) {
+    log.debug(`  [review-analyzer] No review snippets found for ${companyName}`);
+    return result;
+  }
+
+  result.reviews_found = true;
+  result.total_snippets_analyzed = snippets.length;
+
+  // Analyze with Gemini
+  try {
     const prompt = REVIEW_ANALYSIS_PROMPT
       .replace("{COMPANY}", companyName)
       .replace("{SNIPPETS}", JSON.stringify(snippets));
@@ -86,11 +112,11 @@ export async function analyzeReviews(
     result.sentiment_summary = parsed.sentiment_summary || "";
 
     log.debug(
-      `  [review-analyzer] ${companyName}: booking_complaints=${result.has_booking_complaints}, comm_complaints=${result.has_communication_complaints}`
+      `  [review-analyzer] ${companyName}: booking_complaints=${result.has_booking_complaints}, comm_complaints=${result.has_communication_complaints}, snippets=${snippets.length}`
     );
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
-    log.debug(`  [review-analyzer] Failed for ${companyName}: ${msg}`);
+    log.debug(`  [review-analyzer] Gemini analysis failed for ${companyName}: ${msg}`);
   }
 
   return result;

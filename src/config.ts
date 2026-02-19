@@ -32,7 +32,7 @@ export function loadConfig(): FullConfig {
   const enrichment: EnrichmentConfig = {
     enabled: parseBool(process.env.ENRICHMENT_ENABLED, true),
     maxLeadsToEnrich: parseInt(process.env.ENRICHMENT_MAX_LEADS || "30", 10),
-    maxSerperQueries: parseInt(process.env.ENRICHMENT_MAX_SERPER_QUERIES || "100", 10),
+    maxSerperQueries: parseInt(process.env.ENRICHMENT_MAX_SERPER_QUERIES || "150", 10),
     concurrency: parseInt(process.env.ENRICHMENT_CONCURRENCY || "3", 10),
     websiteFetchTimeoutMs: parseInt(process.env.ENRICHMENT_WEBSITE_TIMEOUT || "10000", 10),
     features: {
@@ -40,6 +40,8 @@ export function loadConfig(): FullConfig {
       reviewAnalysis: parseBool(process.env.ENRICHMENT_REVIEW_ANALYSIS, true),
       jobSearch: parseBool(process.env.ENRICHMENT_JOB_SEARCH, true),
       painSearch: parseBool(process.env.ENRICHMENT_PAIN_SEARCH, true),
+      newsSignals: parseBool(process.env.ENRICHMENT_NEWS_SIGNALS, true),
+      outreachGeneration: parseBool(process.env.ENRICHMENT_OUTREACH, true),
     },
   };
 

@@ -4,7 +4,7 @@ import * as path from "node:path";
 import { loadConfig } from "../../../src/config.js";
 import { SerperClient } from "../../../src/services/serper.js";
 import { GeminiClient } from "../../../src/services/gemini.js";
-import { QualifiedLead, EnrichedOutputReport } from "../../../src/types/index.js";
+import { QualifiedLead, EnrichedOutputReport, ExtendedLeadEnrichment } from "../../../src/types/index.js";
 import { enrichLeads } from "../../../src/enrichment/enrichment-orchestrator.js";
 import { log } from "../../../src/utils/logger.js";
 
@@ -59,9 +59,14 @@ async function main() {
       job_postings_checked: enrichedLeads.filter(
         (l) => l.enrichment?.job_posting_signals?.job_found
       ).length,
+      news_signals_found: enrichedLeads.filter(
+        (l) => (l.enrichment as ExtendedLeadEnrichment)?.news_signals?.news_found
+      ).length,
       hot_leads_found: enrichedLeads.filter((l) => l.hot_lead).length,
+      outreach_messages_generated: enrichedLeads.filter((l) => l.outreach_message).length,
+      cached_businesses: 0,
     },
-    pipeline_version: "2.0",
+    pipeline_version: "3.0",
   };
 
   const outName = path.basename(filePath, ".json") + "_enriched.json";

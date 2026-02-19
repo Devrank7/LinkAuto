@@ -1,18 +1,19 @@
-import { QualifiedLead, LeadEnrichment, ScoringBreakdown } from "../types/index.js";
+import { QualifiedLead, LeadEnrichment, ScoringBreakdown, ExtendedLeadEnrichment } from "../types/index.js";
 
 const WEIGHTS = {
   NO_CHAT_WIDGET: 0.15,
   NO_BOOKING_SYSTEM: 0.10,
-  NEGATIVE_REVIEWS: 0.20,
-  EXPLICIT_PAIN: 0.20,
-  HIRING_RECEPTIONIST: 0.15,
-  BASE_INDUSTRY_OWNER: 0.10,
+  NEGATIVE_REVIEWS: 0.18,
+  EXPLICIT_PAIN: 0.18,
+  HIRING_RECEPTIONIST: 0.12,
+  BASE_INDUSTRY_OWNER: 0.07,
   MULTI_STREAM: 0.10,
+  NEWS_GROWTH: 0.10,
 };
 
 export function computeScore(
   lead: QualifiedLead,
-  enrichment: LeadEnrichment | null
+  enrichment: LeadEnrichment | ExtendedLeadEnrichment | null
 ): ScoringBreakdown {
   const breakdown: ScoringBreakdown = {
     no_chat_widget: 0,
@@ -22,6 +23,7 @@ export function computeScore(
     hiring_receptionist: 0,
     base_industry_owner: 0,
     multi_stream: 0,
+    news_growth_signal: 0,
     total: 0,
   };
 
@@ -71,6 +73,15 @@ export function computeScore(
     if (jp && (jp.hiring_receptionist || jp.hiring_admin || jp.hiring_front_desk)) {
       breakdown.hiring_receptionist = WEIGHTS.HIRING_RECEPTIONIST;
     }
+
+    // News / Growth signals
+    const extended = enrichment as ExtendedLeadEnrichment;
+    if (extended.news_signals) {
+      const ns = extended.news_signals;
+      if (ns.is_expanding || ns.is_hiring || ns.recent_funding) {
+        breakdown.news_growth_signal = WEIGHTS.NEWS_GROWTH;
+      }
+    }
   }
 
   // Calculate total, cap at 1.0
@@ -82,13 +93,14 @@ export function computeScore(
       breakdown.explicit_pain +
       breakdown.hiring_receptionist +
       breakdown.base_industry_owner +
-      breakdown.multi_stream
+      breakdown.multi_stream +
+      breakdown.news_growth_signal
   );
 
   return breakdown;
 }
 
-export function isHotLead(enrichment: LeadEnrichment | null): boolean {
+export function isHotLead(enrichment: LeadEnrichment | ExtendedLeadEnrichment | null): boolean {
   if (!enrichment || !enrichment.website_audit) return false;
   const wa = enrichment.website_audit;
   return (

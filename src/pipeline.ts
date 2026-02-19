@@ -5,6 +5,7 @@ import {
   Platform,
   EnrichedLead,
   EnrichedOutputReport,
+  ExtendedLeadEnrichment,
 } from "./types/index.js";
 import { FullConfig } from "./config.js";
 import { GeminiClient } from "./services/gemini.js";
@@ -15,6 +16,7 @@ import { deduplicateResults } from "./processors/deduplicator.js";
 import { analyzeLeads } from "./processors/lead-analyzer.js";
 import { enrichLeads } from "./enrichment/enrichment-orchestrator.js";
 import { writeOutputReport } from "./utils/file.js";
+import { getCacheStats, recordRun, closeCache } from "./utils/cache.js";
 import { log } from "./utils/logger.js";
 import * as path from "node:path";
 
@@ -67,6 +69,7 @@ function detectPlatform(url: string): Platform {
   if (url.includes("linkedin.com")) return "linkedin";
   if (url.includes("twitter.com") || url.includes("x.com")) return "twitter";
   if (url.includes("reddit.com")) return "reddit";
+  if (url.includes("facebook.com") || url.includes("fb.com")) return "facebook";
   if (
     url.includes("forum") ||
     url.includes("quora.com") ||
@@ -115,10 +118,18 @@ export async function runPipeline(
   const serper = new SerperClient(config);
   const telegram = new TelegramSender(config);
 
+  // Show cache stats
+  try {
+    const cacheStats = getCacheStats();
+    log.info(`Cache: ${cacheStats.businesses} businesses, ${cacheStats.leads} leads tracked, ${cacheStats.runs} previous runs`);
+  } catch {
+    log.debug("Cache stats unavailable (first run)");
+  }
+
   // ═══════════════════════════════════════════
-  // Step 1: Generate 5 streams of queries
+  // Step 1: Generate 9 streams of queries
   // ═══════════════════════════════════════════
-  log.info(`═══ Step 1/${totalSteps}: Generating search queries (5 streams) ═══`);
+  log.info(`═══ Step 1/${totalSteps}: Generating search queries (9 streams) ═══`);
   const gq = await generateSearchQueries(gemini, userPrompt);
   log.info(`Region: ${gq.region} | Target: ${gq.targetCount} leads`);
   log.info(`Strategy: ${gq.reasoning}`);
@@ -128,7 +139,7 @@ export async function runPipeline(
   // ═══════════════════════════════════════════
   // Step 2: Execute all search streams
   // ═══════════════════════════════════════════
-  log.info(`═══ Step 2/${totalSteps}: Multi-stream search ═══`);
+  log.info(`═══ Step 2/${totalSteps}: Multi-stream search (9 streams) ═══`);
 
   const ownerResults = await runStream(
     serper,
@@ -169,12 +180,46 @@ export async function runPipeline(
     glCode
   );
 
+  // New streams: Reddit, Twitter/X, Facebook, News
+  const redditResults = await runStream(
+    serper,
+    gq.reddit_queries || [],
+    "reddit",
+    "Reddit",
+  );
+
+  const twitterResults = await runStream(
+    serper,
+    gq.twitter_queries || [],
+    "twitter",
+    "Twitter/X",
+  );
+
+  const facebookResults = await runStream(
+    serper,
+    gq.facebook_queries || [],
+    "facebook",
+    "Facebook",
+  );
+
+  const newsResults = await runStream(
+    serper,
+    gq.news_queries || [],
+    "news",
+    "News/Growth signals",
+    glCode
+  );
+
   const allRawResults = [
     ...ownerResults,
     ...painResults,
     ...multiResults,
     ...enhancedPainResults,
     ...jobResults,
+    ...redditResults,
+    ...twitterResults,
+    ...facebookResults,
+    ...newsResults,
   ];
   log.info(`Total raw results: ${allRawResults.length}`);
 
@@ -213,6 +258,10 @@ export async function runPipeline(
     ...gq.multiplatform_queries,
     ...(gq.enhanced_pain_queries || []),
     ...(gq.job_posting_queries || []),
+    ...(gq.reddit_queries || []),
+    ...(gq.twitter_queries || []),
+    ...(gq.facebook_queries || []),
+    ...(gq.news_queries || []),
   ];
 
   let finalLeads: EnrichedLead[];
@@ -221,20 +270,24 @@ export async function runPipeline(
     websites_audited: 0,
     reviews_analyzed: 0,
     job_postings_checked: 0,
+    news_signals_found: 0,
     hot_leads_found: 0,
+    outreach_messages_generated: 0,
+    cached_businesses: 0,
   };
 
   if (config.enrichment.enabled) {
     // ═══════════════════════════════════════════
-    // Step 5: Two-pass enrichment
+    // Step 5: Multi-signal enrichment
     // ═══════════════════════════════════════════
-    log.info(`═══ Step 5/${totalSteps}: Two-pass enrichment ═══`);
+    log.info(`═══ Step 5/${totalSteps}: Multi-signal enrichment ═══`);
     finalLeads = await enrichLeads(
       qualifiedLeads,
       serper,
       gemini,
       config.enrichment,
-      glCode
+      glCode,
+      gq.region
     );
 
     // ═══════════════════════════════════════════
@@ -259,13 +312,27 @@ export async function runPipeline(
       job_postings_checked: finalLeads.filter(
         (l) => l.enrichment?.job_posting_signals?.job_found
       ).length,
+      news_signals_found: finalLeads.filter(
+        (l) => (l.enrichment as ExtendedLeadEnrichment)?.news_signals?.news_found
+      ).length,
       hot_leads_found: hotLeads.length,
+      outreach_messages_generated: finalLeads.filter(
+        (l) => l.outreach_message
+      ).length,
+      cached_businesses: 0,
     };
+
+    try {
+      const cs = getCacheStats();
+      enrichmentStats.cached_businesses = cs.businesses;
+    } catch { /* ignore */ }
 
     log.info(`  Hot leads: ${hotLeads.length}`);
     log.info(`  Average score: ${avgScore.toFixed(2)}`);
     log.info(`  Websites audited: ${enrichmentStats.websites_audited}`);
     log.info(`  Reviews analyzed: ${enrichmentStats.reviews_analyzed}`);
+    log.info(`  News signals: ${enrichmentStats.news_signals_found}`);
+    log.info(`  Outreach messages: ${enrichmentStats.outreach_messages_generated}`);
   } else {
     // No enrichment — wrap leads with default enrichment fields
     finalLeads = qualifiedLeads.map((lead) => ({
@@ -294,6 +361,10 @@ export async function runPipeline(
         multiplatform_queries: gq.multiplatform_queries.length,
         enhanced_pain_queries: gq.enhanced_pain_queries?.length || 0,
         job_posting_queries: gq.job_posting_queries?.length || 0,
+        reddit_queries: gq.reddit_queries?.length || 0,
+        twitter_queries: gq.twitter_queries?.length || 0,
+        facebook_queries: gq.facebook_queries?.length || 0,
+        news_queries: gq.news_queries?.length || 0,
       },
       platforms_searched: Object.keys(platformCounts),
     },
@@ -302,12 +373,24 @@ export async function runPipeline(
     total_found: finalLeads.length,
     search_queries_used: allQueries,
     enrichment_stats: enrichmentStats,
-    pipeline_version: "2.0",
+    pipeline_version: "3.0",
   };
 
   const outputDir = path.resolve(process.cwd(), "output");
   const filePath = writeOutputReport(report as unknown as OutputReport, outputDir);
   log.info(`Report saved: ${filePath}`);
+
+  // Record run in cache
+  try {
+    recordRun({
+      prompt: userPrompt,
+      region: gq.region,
+      total_leads: finalLeads.length,
+      hot_leads: enrichmentStats.hot_leads_found,
+      serper_queries: Object.values(serper.getUsageStats()).reduce((a, b) => a + b, 0),
+      output_file: filePath,
+    });
+  } catch { /* cache is non-critical */ }
 
   // ═══════════════════════════════════════════
   // Step 8: Send to Telegram
@@ -316,7 +399,7 @@ export async function runPipeline(
   log.info(`═══ Step ${telegramStep}/${totalSteps}: Sending to Telegram ═══`);
 
   const captionLines = [
-    `Lead Report v2.0`,
+    `Lead Report v3.0`,
     `${userPrompt.substring(0, 120)}`,
     `Leads: ${finalLeads.length} | Region: ${gq.region}`,
   ];
@@ -326,10 +409,13 @@ export async function runPipeline(
     captionLines.push(
       `Hot leads: ${hotCount} | Avg score: ${(finalLeads.reduce((s, l) => s + l.final_score, 0) / (finalLeads.length || 1)).toFixed(2)}`
     );
+    captionLines.push(
+      `Outreach messages: ${enrichmentStats.outreach_messages_generated}`
+    );
   }
 
   captionLines.push(
-    `Streams: 5 | Platforms: ${Object.keys(platformCounts).join(", ")}`
+    `Streams: 9 | Platforms: ${Object.keys(platformCounts).join(", ")}`
   );
 
   try {
@@ -351,10 +437,12 @@ export async function runPipeline(
   if (config.enrichment.enabled) {
     log.info(`  Enriched leads: ${finalLeads.length}`);
     log.info(`  Hot leads: ${enrichmentStats.hot_leads_found}`);
+    log.info(`  Outreach messages: ${enrichmentStats.outreach_messages_generated}`);
   }
   log.info(`  Serper usage: ${JSON.stringify(serper.getUsageStats())}`);
   log.info(`  Output: ${filePath}`);
   log.info("═══════════════════════════════════════════");
 
+  closeCache();
   return filePath;
 }

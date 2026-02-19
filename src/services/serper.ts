@@ -3,6 +3,15 @@ import {
   SerperSearchRequest,
   SerperSearchResponse,
   SerperOrganicResult,
+  SerperPlacesRequest,
+  SerperPlaceResult,
+  SerperPlacesResponse,
+  SerperReviewsRequest,
+  SerperReview,
+  SerperReviewsResponse,
+  SerperNewsResult,
+  SerperNewsResponse,
+  SerperScrapeResponse,
 } from "../types/index.js";
 import { retryWithBackoff } from "../utils/retry.js";
 import { log } from "../utils/logger.js";
@@ -30,45 +39,56 @@ export class SerperClient {
     return key;
   }
 
-  async search(request: SerperSearchRequest): Promise<SerperOrganicResult[]> {
+  private async rawPost<T>(endpoint: string, body: Record<string, unknown>): Promise<T> {
     const apiKey = this.getNextKey();
     const keyIdx = this.currentKeyIndex === 0 ? this.keys.length : this.currentKeyIndex;
+    const url = `https://google.serper.dev/${endpoint}`;
+
+    log.debug(`Serper ${endpoint} [key #${keyIdx}]: ${JSON.stringify(body).substring(0, 100)}`);
+
+    return retryWithBackoff(
+      async () => {
+        const response = await fetch(url, {
+          method: "POST",
+          headers: {
+            "X-API-KEY": apiKey,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(body),
+        });
+
+        if (response.status === 429) {
+          throw new Error("RATE_LIMITED");
+        }
+        if (response.status === 400) {
+          const text = await response.text();
+          log.warn(`  → ${endpoint} rejected (400): ${text}`);
+          return {} as T;
+        }
+        if (!response.ok) {
+          const text = await response.text();
+          throw new Error(`Serper ${endpoint} error: ${response.status} ${text}`);
+        }
+
+        return (await response.json()) as T;
+      },
+      this.config.maxRetries,
+      this.config.retryDelayMs
+    );
+  }
+
+  // ═══════════════════════════════════════════
+  // Web Search (existing)
+  // ═══════════════════════════════════════════
+
+  async search(request: SerperSearchRequest): Promise<SerperOrganicResult[]> {
+    const keyIdx = this.currentKeyIndex;
     log.info(
-      `Searching Serper [key #${keyIdx}]: "${request.q.substring(0, 80)}${request.q.length > 80 ? "..." : ""}"`
+      `Searching Serper [key #${keyIdx + 1}]: "${request.q.substring(0, 80)}${request.q.length > 80 ? "..." : ""}"`
     );
 
     try {
-      const result = await retryWithBackoff(
-        async () => {
-          const response = await fetch("https://google.serper.dev/search", {
-            method: "POST",
-            headers: {
-              "X-API-KEY": apiKey,
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify(request),
-          });
-
-          if (response.status === 429) {
-            throw new Error("RATE_LIMITED");
-          }
-          if (response.status === 400) {
-            // Query syntax rejected by Serper — skip, don't retry
-            const body = await response.text();
-            log.warn(`  → Query rejected (400): ${body}`);
-            return { organic: [], searchParameters: { q: request.q, num: request.num } } as SerperSearchResponse;
-          }
-          if (!response.ok) {
-            const body = await response.text();
-            throw new Error(`Serper API error: ${response.status} ${body}`);
-          }
-
-          return (await response.json()) as SerperSearchResponse;
-        },
-        this.config.maxRetries,
-        this.config.retryDelayMs
-      );
-
+      const result = await this.rawPost<SerperSearchResponse>("search", request as unknown as Record<string, unknown>);
       const organic = result.organic || [];
       log.info(`  → Got ${organic.length} results`);
       return organic;
@@ -116,6 +136,93 @@ export class SerperClient {
   ): Promise<SerperOrganicResult[]> {
     return this.search({ q: query, num, gl });
   }
+
+  // ═══════════════════════════════════════════
+  // Places Search (Google Maps)
+  // ═══════════════════════════════════════════
+
+  async searchPlaces(request: SerperPlacesRequest): Promise<SerperPlaceResult[]> {
+    log.info(`Serper Places: "${request.q.substring(0, 80)}"`);
+
+    try {
+      const result = await this.rawPost<SerperPlacesResponse>("places", request as unknown as Record<string, unknown>);
+      const places = result.places || [];
+      log.info(`  → Got ${places.length} places`);
+      return places;
+    } catch (err) {
+      log.warn(`  → Places search failed: ${err}`);
+      return [];
+    }
+  }
+
+  async searchAllPlaces(
+    query: string,
+    gl?: string,
+    location?: string
+  ): Promise<SerperPlaceResult[]> {
+    const request: SerperPlacesRequest = { q: query, gl, location, num: 20 };
+    return this.searchPlaces(request);
+  }
+
+  // ═══════════════════════════════════════════
+  // Google Reviews
+  // ═══════════════════════════════════════════
+
+  async getReviews(cid: string, num: number = 10): Promise<SerperReview[]> {
+    log.debug(`Serper Reviews: cid=${cid}`);
+
+    try {
+      const result = await this.rawPost<SerperReviewsResponse>("reviews", { cid, num });
+      const reviews = result.reviews || [];
+      log.debug(`  → Got ${reviews.length} reviews`);
+      return reviews;
+    } catch (err) {
+      log.warn(`  → Reviews fetch failed: ${err}`);
+      return [];
+    }
+  }
+
+  // ═══════════════════════════════════════════
+  // News Search
+  // ═══════════════════════════════════════════
+
+  async searchNews(query: string, gl?: string, num: number = 10): Promise<SerperNewsResult[]> {
+    log.info(`Serper News: "${query.substring(0, 80)}"`);
+
+    try {
+      const result = await this.rawPost<SerperNewsResponse>("news", { q: query, gl, num });
+      const news = result.news || [];
+      log.info(`  → Got ${news.length} news articles`);
+      return news;
+    } catch (err) {
+      log.warn(`  → News search failed: ${err}`);
+      return [];
+    }
+  }
+
+  // ═══════════════════════════════════════════
+  // Webpage Scrape (bypasses Cloudflare)
+  // ═══════════════════════════════════════════
+
+  async scrapeWebpage(url: string): Promise<SerperScrapeResponse | null> {
+    log.debug(`Serper Scrape: ${url.substring(0, 80)}`);
+
+    try {
+      const result = await this.rawPost<SerperScrapeResponse>("scrape", { url });
+      if (result.text || result.html) {
+        log.debug(`  → Scraped ${(result.html || result.text || "").length} chars`);
+        return result;
+      }
+      return null;
+    } catch (err) {
+      log.warn(`  → Scrape failed: ${err}`);
+      return null;
+    }
+  }
+
+  // ═══════════════════════════════════════════
+  // Stats
+  // ═══════════════════════════════════════════
 
   getUsageStats(): Record<string, number> {
     const stats: Record<string, number> = {};
